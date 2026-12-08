@@ -803,7 +803,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
           repository: ${{ env.HUB_IMAGE }}
-          short-description: "A Quake 3 server with the QuakeJS browser client, one container. Signed, SBOMs, VEX, SLSA L3."
+          short-description: "Quake 3 server with the QuakeJS browser client. Rebuilt weekly. Signed, SBOM, VEX, SLSA L3."
           readme-filepath: ./README.md
 
   # One check for branch rules and Dependabot to wait for: the jobs are named
