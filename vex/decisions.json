@@ -1,0 +1,30 @@
+{
+  "comment": "Reviewed decisions about findings in the published image; scripts/make-vex.py reads this file. A finding no decision covers is published as under_investigation, never as not affected, and a decision that says not_affected needs a claim that is checked on every image. This image is a general-purpose Ubuntu image (apache2, Node.js, curl, git, python3 and the rest of what the web client's build left in it): nothing here can honestly say a package is out of the execute path, so these are standing rules that say what is true of every finding and what is done about it.",
+  "decisions": [
+    {
+      "vulnerability": "*",
+      "fix": "not_available",
+      "status": "affected",
+      "reviewed": "2026-12-08",
+      "evidence": "The scanner matched {package} {version}, which is installed in this image, to this advisory (severity {severity}). No fixed version is published, and nothing in this image shows the vulnerable code is out of reach, so it is treated as affected.",
+      "action_statement": "No fixed version of {package} exists yet. The image is rebuilt from scratch every Monday and takes the fix with `apt-get upgrade` (or the next Node.js or npm release) as soon as it is published; this statement is replaced by that rebuild's own. Until then there is nothing a user can apply but the newest image."
+    },
+    {
+      "vulnerability": "*",
+      "fix": "available",
+      "purl_prefix": "pkg:deb/",
+      "status": "affected",
+      "reviewed": "2026-12-08",
+      "evidence": "The scanner matched {package} {version}, which is installed in this image, to this advisory (severity {severity}); Ubuntu has published a fixed version ({fix_versions}). Nothing in this image shows the vulnerable code is out of reach, so it is treated as affected until the fix is installed.",
+      "action_statement": "Pull the newest image: the weekly rebuild installs {fix_versions} with `apt-get upgrade`. A build that still shows this finding was made before the fix was published."
+    },
+    {
+      "vulnerability": "*",
+      "fix": "available",
+      "status": "affected",
+      "reviewed": "2026-12-08",
+      "evidence": "The scanner matched {package} {version}, which is bundled in this image (QuakeJS's dependencies, or the Node.js runtime), to this advisory (severity {severity}); a fixed version ({fix_versions}) exists. Nothing in this image shows the vulnerable code is out of reach, so it is treated as affected until the fix is in the image.",
+      "action_statement": "Update {package} to {fix_versions}: a bundled dependency moves with a pull request to quakejs/package.json, and the next release carries it."
+    }
+  ]
+}

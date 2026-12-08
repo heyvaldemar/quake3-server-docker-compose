@@ -1,11 +1,47 @@
 name: Publish Docker Image to Registry
 
-# Builds the server image from this repository and publishes it to Docker
-# Hub, tagged `latest` and with the commit it was built from. After the
-# push it pins the new build by digest in the compose file and commits
-# that pin, so `git pull` delivers exactly the image CI built. Runs only
-# when something that goes into the image changes.
-
+# WHAT THIS WORKFLOW PROMISES, AND IN WHAT ORDER.
+#
+# It builds the server image from this repository and publishes it to Docker
+# Hub. It runs when something that goes into the image changes (a push to
+# main), every Monday (the rebuild that brings the week's Ubuntu and Node.js
+# security updates, whether or not anything here changed), and by hand. The
+# order is the point, and no step runs unless the one before it passed:
+#
+#   1. build       both architectures are pushed BY DIGEST, with no tag, from
+#                  scratch: no cached layer, so `apt-get upgrade` runs again
+#   2. test        a native amd64 and a native arm64 runner pull those exact
+#                  digests and run scripts/smoke-test.sh: the game answers
+#                  getstatus, the web client answers, the RCON password is on
+#                  no command line, a stop is not a SIGKILL
+#   3. sign        cosign keyless: the index and each architecture; SBOMs
+#                  (SPDX and CycloneDX) and an OpenVEX document are attached as
+#                  attestations, and the signature is read back and verified
+#   4. provenance  SLSA Build L3 provenance from slsa-github-generator, attached
+#                  to the same digest, after step 3 (both write the digest's
+#                  attestation tag, and one run must not overwrite the other)
+#   5. name        only now does a tag point at the digest. First the commit
+#                  tag, then the compose file's pin is committed to main, then
+#                  `latest` moves. Every tag is read back from Docker Hub
+#   6. verify      a fresh runner with nothing from this repository but the
+#                  README's commands checks the signature, the attestations and
+#                  the provenance
+#
+# A tag therefore never names an image that is untested, unsigned or without
+# provenance, and if any step fails the tags stay where they were. The commit
+# tag (the 40-character commit the build came from) is never moved: a build
+# that finds it taken stops instead.
+#
+# A published GitHub release (v1.2.3) builds nothing. It reads the image the
+# compose file pins at that tag, requires it to have been signed and attested
+# by this workflow on main, and gives that digest the version tags 1.2.3, 1.2
+# and 1. A release made before the image under its pin was published by this
+# workflow (everything up to v1.6.5) names nothing; its image stays as it was.
+#
+# Started by hand with registry=ghcr it runs steps 1 to 4 and 6 against a
+# private GHCR repository: a rehearsal of everything except Docker Hub, the tags
+# and the pin. Started by hand with release_tag it names an existing release
+# (the release arrived before its pin was signed).
 on:
   push:
     branches:
@@ -16,9 +52,34 @@ on:
       - server.cfg
       - quakejs/**
       - include/**
+      - scripts/**
+      - vex/**
       - .github/workflows/00-publish-docker-image.yml
+  schedule:
+    # Monday, early: the rebuild nobody has to remember. It comes hours late on
+    # GitHub's queue some weeks; Pin Freshness (06:00) reads the compose pin
+    # against `latest`, and the pin moves in the same run that moves `latest`.
+    - cron: "45 4 * * 1"
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      registry:
+        description: "docker.io: the real thing (from main only). ghcr: a rehearsal against a private ghcr.io repository."
+        required: false
+        default: docker.io
+        type: choice
+        options:
+          - docker.io
+          - ghcr
+      release_tag:
+        description: "An existing release (v1.2.3) whose pinned image gets its version tags. Leave empty to build."
+        required: false
+        default: ""
+        type: string
 
+# One run at a time: the compose pin is a commit to main, and two runs would
+# race for it.
 concurrency:
   group: publish-docker-image
   cancel-in-progress: false
@@ -26,17 +87,119 @@ concurrency:
 permissions:
   contents: read
 
-jobs:
-  build-and-publish:
-    name: Build and Publish Docker Image
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: write
+env:
+  HUB_IMAGE: heyvaldemar/quake3-server
+  WORKFLOW_FILE: 00-publish-docker-image.yml
+  COSIGN_VERSION: v2.6.6
+  SYFT_VERSION: v1.57.2
+  GRYPE_VERSION: v0.122.1
 
+jobs:
+  lint:
+    name: Lint the scripts and test the tooling
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - name: Checkout code
+      - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: ShellCheck
+        run: shellcheck scripts/*.sh tests/*.sh
+
+      - name: The VEX tooling, with each failure planted
+        run: python3 -I tests/test_vex.py
+
+      - name: The compose pin, moved and refused
+        run: tests/pin-compose-test.sh
+
+      - name: The README gives the commands the release check runs
+        run: tests/readme-commands.sh
+
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      registry: ${{ steps.plan.outputs.registry }}
+      registry_user: ${{ steps.plan.outputs.registry_user }}
+      image: ${{ steps.plan.outputs.image }}
+      version: ${{ steps.plan.outputs.version }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+      rehearsal_tag: ${{ steps.plan.outputs.rehearsal_tag }}
+      source_branch: ${{ steps.plan.outputs.source_branch }}
+      created: ${{ steps.plan.outputs.created }}
+    steps:
+      - name: What this run does
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          INPUT_REGISTRY: ${{ inputs.registry }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          RUN_ID: ${{ github.run_id }}
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          mode=build registry=docker.io registry_user="$OWNER" image="$HUB_IMAGE"
+          version="" release_tag="" rehearsal_tag="" source_branch="$REF_NAME"
+
+          if [ "$EVENT" = release ]; then
+            mode=release release_tag="$RELEASE_TAG"
+            [ "$PRERELEASE" = false ] || { echo "::error::a pre-release names nothing"; exit 1; }
+          elif [ "$EVENT" = workflow_dispatch ] && [ -n "$INPUT_RELEASE_TAG" ]; then
+            mode=release release_tag="$INPUT_RELEASE_TAG"
+          elif [ "$EVENT" = workflow_dispatch ] && [ "$INPUT_REGISTRY" = ghcr ]; then
+            mode=rehearsal registry=ghcr.io registry_user="$ACTOR"
+            image="ghcr.io/${OWNER}/quake3-server-rehearsal"
+            rehearsal_tag="rehearsal-${RUN_ID}"
+          else
+            # A real publish comes from the default branch and nowhere else.
+            [ "$REF" = "refs/heads/${DEFAULT_BRANCH}" ] || { echo "::error::Docker Hub is published from ${DEFAULT_BRANCH}, not ${REF}; use registry=ghcr to rehearse a branch"; exit 1; }
+          fi
+          if [ "$mode" = release ]; then
+            [[ "$release_tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo "::error::${release_tag} is not vMAJOR.MINOR.PATCH"; exit 1; }
+            version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+          fi
+          {
+            echo "mode=$mode"
+            echo "registry=$registry"
+            echo "registry_user=$registry_user"
+            echo "image=$image"
+            echo "version=$version"
+            echo "release_tag=$release_tag"
+            echo "rehearsal_tag=$rehearsal_tag"
+            echo "source_branch=$source_branch"
+            echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+          echo "mode=${mode} image=${image}"
+
+  # ── Build ──────────────────────────────────────────────────────────────────
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    needs: [lint, plan]
+    if: ${{ needs.plan.outputs.mode != 'release' }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      amd64: ${{ steps.platforms.outputs.amd64 }}
+      arm64: ${{ steps.platforms.outputs.arm64 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -44,45 +207,643 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Login to Docker Hub
+      # Installed before anything is pushed: a failed download after the push
+      # would leave an image on the registry that nothing signs.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      - name: Log in to Docker Hub
+        if: ${{ needs.plan.outputs.registry == 'docker.io' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and Push Image
-        id: build
+      - name: Log in to GHCR
+        if: ${{ needs.plan.outputs.registry == 'ghcr.io' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # By digest, with no tag, so that nothing names the image until it has been
+      # tested and signed. No layer cache: the Dockerfile's `apt-get upgrade` is
+      # what the weekly rebuild exists to run again. provenance and sbom are off
+      # here: the SBOMs and the provenance are made, signed and attached below,
+      # and BuildKit's own attestation manifests would sit beside them unsigned.
+      - name: Build both architectures and push them by digest
+        id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile
-          push: true
-          tags: |
-            heyvaldemar/quake3-server:latest
-            heyvaldemar/quake3-server:${{ github.sha }}
           platforms: linux/amd64,linux/arm64
           pull: true
-          cache-from: type=registry,ref=heyvaldemar/quake3-server:cache
-          cache-to: type=inline
+          no-cache: true
+          provenance: false
+          sbom: false
+          labels: |
+            org.opencontainers.image.title=quake3-server
+            org.opencontainers.image.description=A Quake 3 server with the QuakeJS web client in one container
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ needs.plan.outputs.created }}
+            org.opencontainers.image.licenses=MIT
+          outputs: type=image,name=${{ needs.plan.outputs.image }},push-by-digest=true,name-canonical=true,push=true
 
-      - name: Pin the published build in the compose file
+      - name: Which digest is which architecture
+        id: platforms
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ${{ needs.plan.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
-          new="${GITHUB_SHA}@${DIGEST}"
-          sed -i -E "s|[0-9a-f]{40}@sha256:[0-9a-f]{64}|${new}|" quake3-server-docker-compose.yml
-          grep -q "$new" quake3-server-docker-compose.yml || { echo "pin pattern not found in the compose file" >&2; exit 1; }
-          # The commented default in .env.example names the same build; left
-          # behind, conformance reports the two disagreeing (2026-11-08).
-          sed -i -E "s|^(# *QUAKE3_SERVER_IMAGE_VERSION=)[0-9a-f]{40}$|\1${GITHUB_SHA}|" .env.example
-          grep -q "^# *QUAKE3_SERVER_IMAGE_VERSION=${GITHUB_SHA}$" .env.example || { echo "the .env.example default was not moved" >&2; exit 1; }
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the push reported no digest"; exit 1; }
+          raw="$(docker buildx imagetools inspect --raw "${IMAGE}@${DIGEST}")"
+          [ "$(jq '.manifests | length' <<<"$raw")" = 2 ] || { echo "::error::the index does not hold exactly two manifests"; exit 1; }
+          for arch in amd64 arm64; do
+            d="$(jq -r --arg a "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest' <<<"$raw")"
+            [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no ${arch} manifest in the index"; exit 1; }
+            echo "${arch}=${d}" >> "$GITHUB_OUTPUT"
+            echo "${arch}: ${d}"
+          done
+
+  # ── Test, on a native runner of each architecture ─────────────────────────
+  test:
+    name: Test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    needs: [plan, build]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        if: ${{ needs.plan.outputs.registry == 'ghcr.io' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # What a run signs is exactly what is tested: the digest the build pushed,
+      # pulled back from the registry.
+      - name: Pull the pushed digest
+        id: ref
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          DIGEST: ${{ matrix.arch == 'amd64' && needs.build.outputs.amd64 || needs.build.outputs.arm64 }}
+        run: |
+          set -euo pipefail
+          docker pull "${IMAGE}@${DIGEST}"
+          echo "ref=${IMAGE}@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Run the server and ask it things
+        env:
+          REF: ${{ steps.ref.outputs.ref }}
+          ARCH: ${{ matrix.arch }}
+        run: scripts/smoke-test.sh "$REF" "linux/${ARCH}"
+
+  # ── Sign, SBOMs, VEX ─────────────────────────────────────────────────────
+  sign:
+    name: Sign, and attach SBOMs and VEX
+    runs-on: ubuntu-24.04
+    needs: [plan, build, test]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      - name: Install syft
+        id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: ${{ env.SYFT_VERSION }}
+
+      - name: Put syft on the path
+        env:
+          CMD: ${{ steps.syft.outputs.cmd }}
+        run: |
+          set -euo pipefail
+          [ -n "${CMD:-}" ] && [ -x "$CMD" ] || { echo "::error::syft was not installed"; exit 1; }
+          printf '%s\n' "$(cd "$(dirname "$CMD")" && pwd)" >> "$GITHUB_PATH"
+
+      - name: Install grype
+        id: grype
+        uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          grype-version: ${{ env.GRYPE_VERSION }}
+
+      - name: Put grype on the path
+        env:
+          CMD: ${{ steps.grype.outputs.cmd }}
+        run: |
+          set -euo pipefail
+          [ -n "${CMD:-}" ] && [ -x "$CMD" ] || { echo "::error::grype was not installed"; exit 1; }
+          printf '%s\n' "$(cd "$(dirname "$CMD")" && pwd)" >> "$GITHUB_PATH"
+
+      - name: Log in to Docker Hub
+        if: ${{ needs.plan.outputs.registry == 'docker.io' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to GHCR
+        if: ${{ needs.plan.outputs.registry == 'ghcr.io' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Signing comes first, and does not wait for the SBOMs: a signature on the
+      # digest is what every later step reads back.
+      - name: Sign the index and both architectures
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+        run: |
+          set -euo pipefail
+          for DIGEST in "${{ needs.build.outputs.digest }}" "${{ needs.build.outputs.amd64 }}" "${{ needs.build.outputs.arm64 }}"; do
+            IMAGE="$IMAGE" DIGEST="$DIGEST" scripts/sign-digest.sh
+          done
+
+      - name: SBOMs and the scanner's findings for each architecture
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          SBOM_NAME: quake3-server-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          for arch in amd64 arm64; do
+            case "$arch" in
+              amd64) digest="${{ needs.build.outputs.amd64 }}" ;;
+              arm64) digest="${{ needs.build.outputs.arm64 }}" ;;
+            esac
+            ref="${IMAGE}@${digest}"
+            syft "registry:${ref}" \
+              -o "spdx-json=out/${SBOM_NAME}-${arch}.spdx.json" \
+              -o "cyclonedx-json=out/${SBOM_NAME}-${arch}.cdx.json"
+            grype "registry:${ref}" -o json > "out/grype-${arch}.json"
+          done
+
+      # A critical or high finding with a fix is reported and does not stop a
+      # weekly rebuild: the run has just run `apt-get upgrade`, so a fix that is
+      # still offered arrived after it, and the next Monday takes it. Every
+      # finding gets a status from vex/decisions.json: none stays under
+      # investigation, and none is called not_affected without a claim that
+      # is checked (this image makes none).
+      - name: Write the VEX
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          SBOM_NAME: quake3-server-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # The product id grype matches against the image it scans: the name,
+          # and the digest of the manifest it is given. A qualifier it does not
+          # compute itself (arch, repository_url) makes the statement miss.
+          purl() { # purl <digest>
+            printf 'pkg:oci/%s@sha256%%3A%s' "${IMAGE##*/}" "${1#sha256:}"
+          }
+          python3 -I scripts/make-vex.py --warn-only \
+            --decisions vex/decisions.json \
+            --id "https://github.com/${GITHUB_REPOSITORY}/vex/${GITHUB_RUN_ID}" \
+            --timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --product "$(purl "${{ needs.build.outputs.digest }}")" \
+            --scan "$(purl "${{ needs.build.outputs.amd64 }}")|out/grype-amd64.json" \
+            --scan "$(purl "${{ needs.build.outputs.arm64 }}")|out/grype-arm64.json" \
+            --out "out/${SBOM_NAME}.openvex.json" --summary "$GITHUB_STEP_SUMMARY"
+
+      # Attached to the digest the way the signature is: as cosign attestations,
+      # signed keyless by this run.
+      - name: Attach the SBOMs and the VEX as attestations
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          SBOM_NAME: quake3-server-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            case "$arch" in
+              amd64) digest="${{ needs.build.outputs.amd64 }}" ;;
+              arm64) digest="${{ needs.build.outputs.arm64 }}" ;;
+            esac
+            IMAGE="$IMAGE" DIGEST="$digest" TYPE=spdxjson PREDICATE="out/${SBOM_NAME}-${arch}.spdx.json" scripts/attest-digest.sh
+            IMAGE="$IMAGE" DIGEST="$digest" TYPE=cyclonedx PREDICATE="out/${SBOM_NAME}-${arch}.cdx.json" scripts/attest-digest.sh
+            IMAGE="$IMAGE" DIGEST="$digest" TYPE=openvex PREDICATE="out/${SBOM_NAME}.openvex.json" scripts/attest-digest.sh
+          done
+          IMAGE="$IMAGE" DIGEST="${{ needs.build.outputs.digest }}" TYPE=openvex PREDICATE="out/${SBOM_NAME}.openvex.json" scripts/attest-digest.sh
+
+      - name: The signature is on the registry and verifies as this run
+        if: ${{ needs.plan.outputs.registry == 'docker.io' }}
+        env:
+          MODE: before-tags
+          IMAGE: ${{ needs.plan.outputs.image }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          CERT_IDENTITY: https://github.com/${{ github.workflow_ref }}
+        run: scripts/verify-published.sh
+
+      - name: The signature verifies as this run (GHCR rehearsal)
+        if: ${{ needs.plan.outputs.registry == 'ghcr.io' }}
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          IDENTITY: https://github.com/${{ github.workflow_ref }}
+        run: |
+          cosign verify "${IMAGE}@${DIGEST}" \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-github-workflow-sha "$GITHUB_SHA" > /dev/null
+
+      - name: Keep the SBOMs and the VEX
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sboms-and-vex
+          path: |
+            out/*.spdx.json
+            out/*.cdx.json
+            out/*.openvex.json
+          retention-days: 30
+
+  # ── SLSA Build Level 3 provenance ─────────────────────────────────────────
+  # slsa-github-generator is a reusable workflow that GitHub runs in its own
+  # job, with its own identity. The workflow that builds the image cannot
+  # reach the key that signs the provenance, which is what Build L3 asks for.
+  # It is referenced by tag, not by commit: slsa-verifier checks the tag. It
+  # runs after `sign`, because both attach to the index digest's attestation
+  # tag and a second writer would replace the first.
+  provenance:
+    name: SLSA provenance
+    needs: [plan, build, sign]
+    permissions:
+      actions: read
+      id-token: write
+      packages: write
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_container_slsa3.yml@v2.1.0 # zizmor: ignore[unpinned-uses]
+    with:
+      image: ${{ needs.plan.outputs.image }}
+      digest: ${{ needs.build.outputs.digest }}
+      registry-username: ${{ needs.plan.outputs.registry_user }}
+    secrets:
+      registry-password: ${{ needs.plan.outputs.registry == 'docker.io' && secrets.DOCKERHUB_TOKEN || secrets.GITHUB_TOKEN }}
+
+  # ── Name the signed image, and pin it ─────────────────────────────────────
+  publish:
+    name: Name the signed image and pin it
+    runs-on: ubuntu-24.04
+    needs: [plan, build, sign, provenance]
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: ${{ needs.plan.outputs.mode == 'build' }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      - name: Install slsa-verifier
+        uses: slsa-framework/slsa-verifier/actions/installer@ea584f4502babc6f60d9bc799dbbb13c1caa9ee6 # v2.7.1
+
+      - name: Log in to Docker Hub
+        if: ${{ needs.plan.outputs.registry == 'docker.io' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to GHCR
+        if: ${{ needs.plan.outputs.registry == 'ghcr.io' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The gate: the provenance verifies as SLSA Build L3 for this source, and
+      # this run's signature verifies, before any tag names the image.
+      - name: The provenance verifies
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          BRANCH: ${{ needs.plan.outputs.source_branch }}
+        run: |
+          set -euo pipefail
+          slsa-verifier verify-image "${IMAGE}@${DIGEST}" \
+            --source-uri "github.com/${GITHUB_REPOSITORY}" \
+            --source-branch "$BRANCH"
+
+      # THE COMMIT TAG IS NEVER MOVED. It is the commit this build came from; a
+      # second build of the same commit (a run repeated after a failure that
+      # came late) finds it taken, and stops, and the next push or Monday makes
+      # a new commit and a new tag.
+      - name: The commit tag is free, or already names this image
+        if: ${{ needs.plan.outputs.mode == 'build' }}
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          now="$(docker buildx imagetools inspect "${IMAGE}:${GITHUB_SHA}" --format '{{.Manifest.Digest}}' 2> /dev/null || true)"
+          if [ -z "$now" ]; then
+            echo "${IMAGE}:${GITHUB_SHA} is free"
+          elif [ "$now" = "$DIGEST" ]; then
+            echo "${IMAGE}:${GITHUB_SHA} already names this image"
+          else
+            echo "::error::${IMAGE}:${GITHUB_SHA} already names ${now}, not ${DIGEST}. A commit tag is never moved: push a commit and the build is made again."
+            exit 1
+          fi
+
+      - name: Name the signed image with the commit tag
+        if: ${{ needs.plan.outputs.mode == 'build' }}
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          TAGS="${IMAGE}:${GITHUB_SHA}" scripts/tag-digest.sh
+
+      - name: Name the signed image (GHCR rehearsal)
+        if: ${{ needs.plan.outputs.mode == 'rehearsal' }}
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          TAG: ${{ needs.plan.outputs.rehearsal_tag }}
+        run: |
+          TAGS="${IMAGE}:${TAG}" scripts/tag-digest.sh
+
+      # The pin comes before `latest` moves: if committing it fails, `latest`
+      # still names the image the pin names. A pin that names an image which is
+      # only reachable by its commit tag and digest is still the tested one.
+      - name: Pin the build in the compose file
+        if: ${{ needs.plan.outputs.mode == 'build' }}
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          scripts/pin-compose.sh "$GITHUB_SHA" "$DIGEST"
           if git diff --quiet; then
-            echo "compose file already pins $new"
+            echo "the compose file already pins this build"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -am "chore: pin the image built from ${GITHUB_SHA::7}" \
-            -m "Built by the publish workflow from this commit and pushed to Docker Hub as heyvaldemar/quake3-server:${GITHUB_SHA} (${DIGEST}). The compose default now points at that build."
+            -m "Built, tested, signed and attested by the publish workflow from this commit and pushed to Docker Hub as ${HUB_IMAGE}:${GITHUB_SHA} (${DIGEST}). The compose default now points at that build."
           git pull --rebase origin main
           git push origin HEAD:main
+
+      - name: Move latest to the signed image
+        if: ${{ needs.plan.outputs.mode == 'build' }}
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          TAGS="${IMAGE}:latest" scripts/tag-digest.sh
+
+      - name: Every tag names a signed digest on the registry
+        if: ${{ needs.plan.outputs.mode == 'build' }}
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          CERT_IDENTITY: https://github.com/${{ github.workflow_ref }}
+        run: |
+          TAGS="$(printf '%s\n%s\n' "${IMAGE}:${GITHUB_SHA}" "${IMAGE}:latest")" scripts/verify-published.sh
+
+  # ── A fresh machine, with only the README ────────────────────────────────
+  verify:
+    name: Verify as a user would
+    runs-on: ubuntu-24.04
+    needs: [plan, build, publish]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      # Only the script and the README's commands are taken from the
+      # repository: no registry login for Docker Hub, no secret, and cosign at
+      # the version a user installing today would get (not the one that signed).
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cosign, the latest
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Install slsa-verifier
+        uses: slsa-framework/slsa-verifier/actions/installer@ea584f4502babc6f60d9bc799dbbb13c1caa9ee6 # v2.7.1
+
+      - name: Install grype
+        id: grype
+        uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          grype-version: ${{ env.GRYPE_VERSION }}
+
+      - name: Put grype on the path
+        env:
+          CMD: ${{ steps.grype.outputs.cmd }}
+        run: |
+          set -euo pipefail
+          [ -n "${CMD:-}" ] && [ -x "$CMD" ] || { echo "::error::grype was not installed"; exit 1; }
+          printf '%s\n' "$(cd "$(dirname "$CMD")" && pwd)" >> "$GITHUB_PATH"
+
+      - name: Log in to GHCR (the rehearsal repository is private)
+        if: ${{ needs.plan.outputs.registry == 'ghcr.io' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run the README's verification
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          TAG: ${{ needs.plan.outputs.rehearsal_tag || github.sha }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.plan.outputs.source_branch }}
+        run: scripts/verify-release.sh "$IMAGE" "$TAG" "$REPO" "$BRANCH"
+
+  # ── A release names the image its compose file pins ───────────────────────
+  release:
+    name: Give the pinned image the release's version tags
+    runs-on: ubuntu-24.04
+    needs: [lint, plan]
+    if: ${{ needs.plan.outputs.mode == 'release' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.plan.outputs.release_tag }}
+          persist-credentials: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      - name: Install slsa-verifier
+        uses: slsa-framework/slsa-verifier/actions/installer@ea584f4502babc6f60d9bc799dbbb13c1caa9ee6 # v2.7.1
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # The image is the one the compose file at the tag pins. It has to have
+      # been signed and attested by this workflow on main, with SLSA provenance
+      # for this repository: an image from before that (built by the old
+      # workflow, which signed nothing) is refused and no tag is made.
+      - name: The pinned image was published by this workflow
+        id: pin
+        env:
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/${{ env.WORKFLOW_FILE }}@refs/heads/main
+        run: |
+          set -euo pipefail
+          pin="$(grep -m1 -oE '[0-9a-f]{40}@sha256:[0-9a-f]{64}' quake3-server-docker-compose.yml)"
+          [ -n "$pin" ] || { echo "::error::the compose file at this tag pins no image"; exit 1; }
+          digest="${pin#*@}"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "the compose file pins ${HUB_IMAGE}@${digest}"
+          cosign verify "${HUB_IMAGE}@${digest}" \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null || {
+            echo "::error::the image this release pins was not signed by ${WORKFLOW_FILE} on main. It was published before the workflow signed anything, or its build has not finished. If the second, run this workflow again with release_tag once the pin on main is signed."
+            exit 1
+          }
+          cosign verify-attestation "${HUB_IMAGE}@${digest}" --type openvex \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          slsa-verifier verify-image "${HUB_IMAGE}@${digest}" \
+            --source-uri "github.com/${GITHUB_REPOSITORY}" --source-branch main
+
+      # A version tag is never moved: if it exists it must already name this
+      # image, and a release is repeated safely.
+      - name: Name it
+        env:
+          DIGEST: ${{ steps.pin.outputs.digest }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          major="${VERSION%%.*}"; rest="${VERSION#*.}"; minor="${rest%%.*}"
+          TAGS=""
+          for t in "$VERSION" "${major}.${minor}" "$major"; do
+            now="$(docker buildx imagetools inspect "${HUB_IMAGE}:${t}" --format '{{.Manifest.Digest}}' 2> /dev/null || true)"
+            if [ -n "$now" ] && [ "$now" != "$DIGEST" ]; then
+              # 1.2 and 1 are lines that move to the newest release on them; only
+              # the full version is a name that is never taken from an image.
+              if [ "$t" = "$VERSION" ]; then
+                echo "::error::${HUB_IMAGE}:${t} already names ${now}, not ${DIGEST}; a version tag is never moved"
+                exit 1
+              fi
+            fi
+            TAGS="${TAGS}${HUB_IMAGE}:${t}"$'\n'
+          done
+          IMAGE="$HUB_IMAGE" DIGEST="$DIGEST" TAGS="$TAGS" scripts/tag-digest.sh
+          printf '%s' "$TAGS" > tags.txt
+
+      - name: Every tag names a signed digest on the registry
+        env:
+          DIGEST: ""
+          CERT_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/${{ env.WORKFLOW_FILE }}@refs/heads/main
+        run: |
+          set -euo pipefail
+          IMAGE="$HUB_IMAGE" TAGS="$(cat tags.txt)" GITHUB_SHA="$GITHUB_SHA" scripts/verify-published.sh
+
+  dockerhub-description:
+    name: Sync the Docker Hub description
+    runs-on: ubuntu-24.04
+    needs: [plan, verify]
+    if: ${{ needs.plan.outputs.mode == 'build' }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Update the Docker Hub description
+        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ env.HUB_IMAGE }}
+          short-description: "Quake 3 server with the QuakeJS browser client. Rebuilt weekly. Signed, SBOM, VEX, SLSA L3."
+          readme-filepath: ./README.md
+
+  # One check for branch rules and Dependabot to wait for: the jobs are named
+  # after what they do, and a mode skips some of them. A run that builds must
+  # have every build job succeed; a run that names a release, the release job.
+  published:
+    name: Published
+    runs-on: ubuntu-24.04
+    needs: [lint, plan, build, test, sign, provenance, publish, verify, release]
+    if: ${{ always() }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job this one stands for passed, or was not needed
+        env:
+          MODE: ${{ needs.plan.outputs.mode }}
+          RES_LINT: ${{ needs.lint.result }}
+          RES_PLAN: ${{ needs.plan.result }}
+          RES_BUILD: ${{ needs.build.result }}
+          RES_TEST: ${{ needs.test.result }}
+          RES_SIGN: ${{ needs.sign.result }}
+          RES_PROVENANCE: ${{ needs.provenance.result }}
+          RES_PUBLISH: ${{ needs.publish.result }}
+          RES_VERIFY: ${{ needs.verify.result }}
+          RES_RELEASE: ${{ needs.release.result }}
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = release ]; then
+            ran="RES_LINT RES_PLAN RES_RELEASE"
+            skipped="RES_BUILD RES_TEST RES_SIGN RES_PROVENANCE RES_PUBLISH RES_VERIFY"
+          else
+            ran="RES_LINT RES_PLAN RES_BUILD RES_TEST RES_SIGN RES_PROVENANCE RES_PUBLISH RES_VERIFY"
+            skipped="RES_RELEASE"
+          fi
+          bad=0
+          for n in $ran; do
+            echo "${n#RES_}: ${!n}"
+            [ "${!n}" = success ] || { echo "::error::${n#RES_} ended '${!n}' in a '${MODE}' run"; bad=1; }
+          done
+          for n in $skipped; do
+            [ "${!n}" = skipped ] || { echo "::error::${n#RES_} ended '${!n}' in a '${MODE}' run, where it is not needed"; bad=1; }
+          done
+          exit "$bad"

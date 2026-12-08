@@ -35,7 +35,16 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/mnt" -w /mnt \
             koalaman/shellcheck-alpine:v0.12.0@sha256:6c27438a73fe4eefccc8ec6043f212f3fa13c29d7588abc24338ecd11c4245dd \
-            shellcheck ./*.sh tests/*.sh
+            shellcheck ./*.sh scripts/*.sh tests/*.sh
+
+      - name: The publish tooling, with each failure planted
+        # The scripts the publish workflow runs: the VEX generator, the compose
+        # pin, and the README's verification commands. The publish workflow
+        # runs them too, but only when the image's inputs change.
+        run: |
+          python3 -I tests/test_vex.py
+          tests/pin-compose-test.sh
+          tests/readme-commands.sh
 
       - name: hadolint (Dockerfile linting)
         run: |

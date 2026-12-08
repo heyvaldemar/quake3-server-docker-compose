@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The image is signed, and says what is in it.** Every image the publish workflow pushes now carries, on the index and on each architecture, a [cosign](https://docs.sigstore.dev/) keyless signature made by `00-publish-docker-image.yml` on `main`; SBOMs in SPDX and CycloneDX and an OpenVEX document as signed attestations on each architecture; and [SLSA](https://slsa.dev/) Build L3 provenance from `slsa-github-generator`, which `slsa-verifier` ties to this repository and `main`. The README gives the commands, and a fresh runner with nothing from this repository runs them after every publish (`scripts/verify-release.sh`). Images published before this release (every tag so far, `latest` of 2026-11-08 included) carry none of it and are not changed: they cannot be given provenance for a build this workflow did not make.
+- **The image is rebuilt every Monday.** A scheduled run builds from scratch, with no cached layer, so `apt-get upgrade` and the Node.js repository's current release are in it whether or not anything here changed. The image `latest` named on 2026-12-08 carried 2 critical and 41 high findings that already had a fix available (grype 0.122.1, linux/amd64); a rebuild takes them.
+- **Version tags beside `latest` and the commit tag.** A release gives the image its compose file pins the tags `1.7.0`, `1.7` and `1` (for this release). The full version is never moved; `1.7` and `1` follow the newest release on their line. `latest` and every commit tag stay, and nothing is deleted or overwritten: the commit tag of a build is never moved, and a run that finds it taken stops.
+- **The VEX gives every finding a status.** `vex/decisions.json` holds standing rules and `scripts/make-vex.py` applies them: each finding the scanner reports is `affected`, with the action that follows (no fix exists yet, a fix is in Ubuntu and the Monday rebuild installs it, or a bundled dependency moves with a pull request). No finding is called `not_affected`: this is a general-purpose Ubuntu image, and none could be shown to be out of reach by a check that runs on every image. None is left `under_investigation`; tests plant each rule.
+- **The image is started and asked things before it is signed.** `scripts/smoke-test.sh` runs each architecture's own digest on a native runner: the game answers `getstatus`, the web client answers 200, the RCON password is on no command line, and a stop does not end in Docker's SIGKILL. Nothing is signed or named that did not pass.
+
 ### Fixed
 
 - **ShellCheck 0.12.0 no longer fails this repository's CI.** The lint job runs ShellCheck 0.12.0 pinned by digest instead of `:stable`, so a new ShellCheck arrives as a refresh on a branch and not as a red main.
@@ -16,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A tag names an image only after it is tested, signed and has provenance.** The publish workflow used to build, push `latest` and the commit tag in one step, and Deployment Verification ran beside it. Now both architectures are pushed by digest with no tag; the tests, the signature, the attestations and the provenance come next; the commit tag is added, then the compose pin is committed, then `latest` moves, and every tag is read back from Docker Hub. If a step fails, every tag stays where it was. The commit tag and the compose pin work as before, and `git pull` still delivers the image CI built.
+- **Docker Hub's description is synced from this README** on every publish, with a one-line summary that says what the image carries.
 - **The secret probe's selftest makes its Steam IDs and addresses at run time, out of the ranges real accounts and hosts use**, so the file names none. Tests only.
 
 ## [1.6.5] - 2026-11-14
