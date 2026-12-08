@@ -59,15 +59,68 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1/
 
 ## Supply chain trust
 
-Most repositories in this fleet pin an upstream image. This one ships its own: the image is built from the `Dockerfile` here by the [Publish Docker Image](https://github.com/heyvaldemar/quake3-server-docker-compose/actions/workflows/00-publish-docker-image.yml) workflow, pushed to Docker Hub tagged `latest` and with the commit it was built from, and pinned as `<commit-tag>@sha256:<digest>` in the compose `x-images` block. The publish workflow commits the new pin after every build, so `git pull` alone delivers the exact image CI built and booted. Earlier revisions deployed from a floating `latest`.
+Most repositories in this fleet pin an upstream image. This one ships its own: the image is built from the `Dockerfile` here by the [Publish Docker Image](https://github.com/heyvaldemar/quake3-server-docker-compose/actions/workflows/00-publish-docker-image.yml) workflow, tested, signed and pushed to Docker Hub, and pinned as `<commit-tag>@sha256:<digest>` in the compose `x-images` block. The publish workflow commits the new pin after every build, so `git pull` alone delivers the exact image CI built, booted and signed. Earlier revisions deployed from a floating `latest`.
+
+**What every image carries**, made by that workflow and by nothing else: a [cosign](https://docs.sigstore.dev/) keyless signature on the index and on each architecture; SBOMs in SPDX and CycloneDX and an [OpenVEX](https://openvex.dev) document as signed attestations on each architecture; and [SLSA](https://slsa.dev/) Build L3 provenance from `slsa-github-generator`, in its own job, on the index. The image is **rebuilt from scratch every Monday**, with no cached layer, so the week's Ubuntu and Node.js security updates are in it whether or not anything here changed. A push that changes what goes into the image builds it too.
+
+**The order is the point.** Both architectures are pushed by digest with no tag; a native amd64 runner and a native arm64 runner pull those digests and start the server (the game answers `getstatus`, the web client answers, the RCON password is on no command line, a stop is not a SIGKILL); cosign signs, the attestations are attached and the provenance is made; and only then does a tag name the image: the commit it was built from first, then the compose pin is committed, then `latest`. A run that fails anywhere leaves every tag where it was. The commit tag is never moved; a tag of the form `1.7.0` is added by the release workflow to the image that release's compose file pins (see the release notes), and `1.7` and `1` follow the newest release on that line. `latest` is the newest build, and the compose pin always names it.
 
 Two override levels exist per image. `<PREFIX>_IMAGE_VERSION` in `.env` swaps only the version of that image (Compose then pulls the tag, without a digest) and leaves every other pin as tested; `<PREFIX>_IMAGE_TAG` replaces the whole reference, digest included. The variable names are listed in `.env.example`. Nested defaults need Docker Compose v2.5 or newer (2022); v2.0 to v2.4 leave the inner `${...}` unexpanded and `docker compose up` fails with an invalid reference instead of deploying something unexpected.
 
-Deployment Verification rebuilds the image from the checkout on every push and daily and scans the build with Trivy; the daily `check-pin-freshness` job, in its own Pin Freshness workflow, fails if the pin no longer matches the latest published build. GitHub Actions are pinned by commit SHA; Dependabot keeps those and the `ubuntu` base image fresh.
+Deployment Verification rebuilds the image from the checkout on every push and daily and scans the build with Trivy; the daily `check-pin-freshness` job, in its own Pin Freshness workflow, fails if the pin no longer matches the latest published build. GitHub Actions are pinned by commit SHA; Dependabot keeps those fresh.
 
 To run your own build instead, set `QUAKE3_SERVER_IMAGE_TAG` in `.env` (for example `docker build -t my/quake3-server .` and `QUAKE3_SERVER_IMAGE_TAG=my/quake3-server`).
 
-### Verify what you deploy
+### Verify the image
+
+Everything below runs on a machine that has nothing from this repository. Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), [slsa-verifier](https://github.com/slsa-framework/slsa-verifier#installation), [grype](https://github.com/anchore/grype#installation) and `jq`. The commands are the ones [`scripts/verify-release.sh`](scripts/verify-release.sh) runs on a fresh CI runner after every publish, and a test fails if this page and the script disagree. Name the image you run (the pin in the compose file is `<commit>@<digest>`; `latest` works too), and the three digests it points at:
+
+```bash
+IMAGE=heyvaldemar/quake3-server
+TAG=latest
+BRANCH=main
+ISSUER=https://token.actions.githubusercontent.com
+SOURCE=github.com/heyvaldemar/quake3-server-docker-compose
+ID="https://github.com/heyvaldemar/quake3-server-docker-compose/.github/workflows/00-publish-docker-image.yml@refs/heads/${BRANCH}"
+INDEX="$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{.Manifest.Digest}}')"
+AMD64="$(docker buildx imagetools inspect "$IMAGE:$TAG" --raw | jq -r '.manifests[] | select(.platform.architecture == "amd64") | .digest')"
+ARM64="$(docker buildx imagetools inspect "$IMAGE:$TAG" --raw | jq -r '.manifests[] | select(.platform.architecture == "arm64") | .digest')"
+```
+
+The signature must verify as this repository's `00-publish-docker-image.yml` on `main`, and nothing else:
+
+```bash
+cosign verify "$IMAGE:$TAG" --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+```
+
+The signature and the attestations on each architecture: the SBOMs (`spdxjson`, `cyclonedx`) and the VEX (`openvex`) are signed by the same identity:
+
+```bash
+for DIGEST in "$AMD64" "$ARM64"; do
+  cosign verify "$IMAGE@$DIGEST" --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+  for TYPE in spdxjson cyclonedx openvex; do
+    cosign verify-attestation "$IMAGE@$DIGEST" --type "$TYPE" --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+  done
+done
+cosign verify-attestation "$IMAGE@$INDEX" --type openvex --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+```
+
+The SLSA provenance must tie the image to this source repository and the `main` branch:
+
+```bash
+slsa-verifier verify-image "$IMAGE@$INDEX" --source-uri "$SOURCE" --source-branch "$BRANCH"
+```
+
+The VEX is a file you can take out of the attestation, and the scanner can read it:
+
+```bash
+cosign verify-attestation "$IMAGE@$AMD64" --type openvex --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" | jq -r '.payload' | base64 -d | jq '.predicate' > vex.openvex.json
+grype "$IMAGE@$AMD64" --vex vex.openvex.json
+```
+
+**What the VEX says, and what it does not.** This is a general-purpose Ubuntu image: Apache, Node.js, `curl`, `git`, Python and the rest of Ubuntu's base sit in it next to the game. Nothing in it proves a package's code is out of reach, so **no finding is called `not_affected`**; a status of that kind needs a check that runs on every image, and this image has none. Each finding the scanner reports is `affected`, with the action that follows: no fix exists yet (the Monday rebuild takes it when it appears), a fix exists in Ubuntu (the Monday rebuild installs it), or a fix exists in a bundled dependency (it moves with a pull request). None is left `under_investigation`. The rules are in [`vex/decisions.json`](vex/decisions.json); the generator is [`scripts/make-vex.py`](scripts/make-vex.py), with a test for each rule it exists for. The count of findings is the scanner's, and it is not small: the newest image is the answer, not any one statement.
+
+### Verify a release's archive
 
 Every release from v1.6.0 on carries three files made on GitHub's runner with a short-lived identity and no stored key: `quake3-server-docker-compose-<tag>.tar.gz`, a `git archive` of exactly the tree the tag points at; `quake3-server-docker-compose-<tag>.tar.gz.sigstore.json`, a keyless [Sigstore](https://www.sigstore.dev/) signature over it; and `quake3-server-docker-compose-<tag>.intoto.jsonl`, [SLSA](https://slsa.dev/) build provenance from the SLSA generator. To check them with nothing from this repository trusted:
 
