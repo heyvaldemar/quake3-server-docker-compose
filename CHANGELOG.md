@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-08
+
 ### Added
 
 - **The image is signed, and says what is in it.** Every image the publish workflow pushes now carries, on the index and on each architecture, a [cosign](https://docs.sigstore.dev/) keyless signature made by `00-publish-docker-image.yml` on `main`; SBOMs in SPDX and CycloneDX and an OpenVEX document as signed attestations on each architecture; and [SLSA](https://slsa.dev/) Build L3 provenance from `slsa-github-generator`, which `slsa-verifier` ties to this repository and `main`. The README gives the commands, and a fresh runner with nothing from this repository runs them after every publish (`scripts/verify-release.sh`). Images published before this release (every tag so far, `latest` of 2026-11-08 included) carry none of it and are not changed: they cannot be given provenance for a build this workflow did not make.
