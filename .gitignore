@@ -298,3 +298,10 @@ xcuserdata/
 .ci-published.env
 .ci-published.yml
 .ci-v160.yml
+
+# Your own maps stay on your machine
+maps/*
+!maps/.gitkeep
+
+# The license texts belong in the repository, whatever the *.txt rule above says
+!licenses/*.txt

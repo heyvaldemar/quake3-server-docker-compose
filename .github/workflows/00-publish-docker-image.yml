@@ -52,6 +52,7 @@ on:
       - server.cfg
       - quakejs/**
       - include/**
+      - licenses/**
       - scripts/**
       - vex/**
       - .github/workflows/00-publish-docker-image.yml
@@ -251,7 +252,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.created=${{ needs.plan.outputs.created }}
-            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.licenses=MIT AND GPL-2.0-or-later AND LicenseRef-id-Software-Quake-III-Arena
           outputs: type=image,name=${{ needs.plan.outputs.image }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Which digest is which architecture
