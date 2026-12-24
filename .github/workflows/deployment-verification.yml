@@ -39,12 +39,14 @@ jobs:
 
       - name: The publish tooling, with each failure planted
         # The scripts the publish workflow runs: the VEX generator, the compose
-        # pin, and the README's verification commands. The publish workflow
-        # runs them too, but only when the image's inputs change.
+        # pin, the README's verification commands, and the README as Docker Hub
+        # will show it. The publish workflow runs them too, but only when the
+        # image's inputs change.
         run: |
           python3 -I tests/test_vex.py
           tests/pin-compose-test.sh
           tests/readme-commands.sh
+          python3 -I tests/docker-hub-page.py
 
       - name: Your own maps - the rules, each with the case that breaks it
         run: node --test tests/add-maps.test.js
