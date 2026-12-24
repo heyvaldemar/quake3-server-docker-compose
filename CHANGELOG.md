@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The links on the Docker Hub page work.** Docker Hub does not know this repository, so `LICENSE`, `SECURITY.md` and every other relative link of the README led to a 404 there. The publish workflow now sends them written out in full, and `tests/docker-hub-page.py` fails when a link leads nowhere or when the page would be longer than the 25,000 bytes Docker Hub keeps.
+- **The image's version label is its own.** `org.opencontainers.image.version` said `26.04`, the version of the Ubuntu image underneath. It now names the commit, which is also the tag the image is first published under.
+
 ## [2.0.0] - 2026-12-24
 
 ### Removed
