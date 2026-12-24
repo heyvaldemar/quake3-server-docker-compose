@@ -248,10 +248,12 @@ jobs:
 
       - name: A map of one's own - a file in the maps folder becomes a map in play
         # The whole way a person goes: a .pk3 with a meaningless name in maps/,
-        # the map's name in server.cfg, a restart. The map is q3dm1 from id
-        # Software's demo under another name, made here, so the repository
-        # carries nobody else's. Beside it a file that is not an archive and a
-        # rotation entry nothing holds: both must be named, and stop nothing.
+        # the map's name in server.cfg, a restart. The map is an empty room
+        # that tests/make-own-map.py writes from nothing, so no part of it is
+        # id Software's or anybody else's. It has no .aas, so the log must say
+        # "without bots" and the server must play on. Beside it a file that is
+        # not an archive and a rotation entry nothing holds: both must be
+        # named, and stop nothing.
         run: |
           python3 -I tests/make-own-map.py ci_own_map "maps/Some Map v1.pk3"
           echo "not an archive" > maps/broken.pk3
@@ -274,7 +276,7 @@ jobs:
           $C logs quake3-server | grep 'maps:' || true
           echo "the game is on: ${on:-no answer}"
           [ "$on" = ci_own_map ] || { echo "::error::the server is not playing the map from the maps folder"; exit 1; }
-          for want in 'maps: added ci_own_map (Some Map v1.pk3)' 'broken.pk3: skipped, it is not a .pk3' 'server.cfg plays ci_missing_map, and no file here has that map'; do
+          for want in 'maps: added ci_own_map (Some Map v1.pk3), without bots' 'broken.pk3: skipped, it is not a .pk3' 'server.cfg plays ci_missing_map, and no file here has that map'; do
             $C logs quake3-server | grep -qF "$want" || { echo "::error::the log does not say: $want"; exit 1; }
           done
           rm -f "maps/Some Map v1.pk3" maps/broken.pk3 .ci-own-maps.cfg .ci-own-maps.yml

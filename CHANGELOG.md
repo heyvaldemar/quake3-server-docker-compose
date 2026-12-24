@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Your own maps: put a `.pk3` into `maps` and restart.** The container looks inside the file, finds the map, gives the file the name the game needs and offers it to the players; nobody has to rename anything. A broken file, a `.zip` or a file of the game one buys is skipped with a reason, and the server starts with the rest. The README has the steps and a table of what the log can say.
 - **The rotation is checked at start.** A map in `server.cfg` that no file holds is named in the log. Until now the server just stopped changing maps there.
 - **Whose work is in the image, and on what terms**: `licenses/`, copied into the image as `/licenses`, with id Software's agreement and the GPL. The repository's MIT license never covered the engine or the game files, and the README and the image's label now say so.
-- **CI plays a map of its own.** It makes one from id Software's demo under another name, puts it into `maps` in a file with a meaningless name, and requires the game to be on that map.
+- **CI plays a map of its own.** A script writes an empty room from nothing, with no part of the game in it, puts it into `maps` in a file with a meaningless name, and requires the game to be on that map.
 
 ### Upgrading
 

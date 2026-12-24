@@ -8,7 +8,7 @@
 | The Quake III Arena demo 1.11 (`linuxq3ademo-1.11-6.x86.gz.sh`) | id Software | [id Software's agreement](Q3A_DEMO_EULA.txt) |
 | The Quake III Arena point release 1.32b (`linuxq3apoint-1.32b-3.x86.run`) | id Software, and Even Balance for PunkBuster | [id Software's agreement](Q3A_POINT_RELEASE_EULA.txt); PunkBuster's is inside the file |
 
-The two game files are the ones id Software published, unchanged. Their agreement lets anyone pass them on without charge and for non-commercial purposes, with the agreement attached. The browser client shows it to every player and downloads nothing until the player accepts. If you want to earn money with a server, read it first.
+The two game files are the ones id Software published, unchanged. Their agreement lets anyone pass them on without charge and for non-commercial purposes, with the agreement attached. It does not let anyone change those files, make extra levels for the demo or build works on it (section 2, points g and k). The browser client shows it to every player and downloads nothing until the player accepts. If you want to earn money with a server, read it first.
 
 In the image these texts are in `/licenses`. The Ubuntu packages carry theirs in `/usr/share/doc`.
 

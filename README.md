@@ -98,7 +98,7 @@ To take a map out, delete its file and its line in `server.cfg`, and restart.
 
 Models, skins and sounds work the same way. A `.pk3` with no map inside is loaded by every player on every map, so keep those small.
 
-**Your server hands these files to every visitor, so check that you may.** Many authors say it in the `.txt` inside the `.pk3`. Files in `maps` stay on your machine: git ignores them.
+**Your server hands these files to every visitor, so check that you may.** Many authors say it in the `.txt` inside the `.pk3`. id Software's own files are a separate matter: [its agreement](licenses/Q3A_DEMO_EULA.txt) (section 2, points g and k) does not allow changing the demo's files, making extra levels for the demo, or building works on it. Files in `maps` stay on your machine: git ignores them.
 
 ### If you used the maps of 1.x
 
