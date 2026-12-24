@@ -73,6 +73,12 @@ services:
       # password in .env was ignored, and every deployment ran with the one in
       # git. The entrypoint renders this template into the container instead.
       - ./server.cfg:/quakejs/base/baseq3/server.cfg.template:ro
+      # YOUR OWN MAPS. Put .pk3 files into the maps folder beside this file and
+      # restart: the container finds the map inside each one and offers it to
+      # the players. Read-only, and on a path of its own: the entrypoint copies
+      # from here, so the files need no particular owner. See "Your own maps"
+      # in the README.
+      - ./maps:/maps:ro
     environment:
       # tini (init: true) signals the whole process group.
       TINI_KILL_PROCESS_GROUP: "1"

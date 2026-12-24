@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **BREAKING: thirteen maps and mods by other authors are no longer in the image.** If your `server.cfg` plays `q3wctf1`, `q3wctf2`, `q3wctf3`, `ra3map1`, `ra3map11`, `ra3map12` or `ztn3tourney1`, put the map's `.pk3` into the new `maps` folder before you update; the log names every map of the rotation that is missing. The rotation this repository ships is not affected: all eight of its maps come from id Software's own files. Also gone: `pak100` and `pak101`, models and textures that every player had to download (19 MB), and four CPMA files that the server never loaded. For nine of the thirteen nothing said that they may be passed on. The image is about 122 MB smaller.
+
+### Added
+
+- **Your own maps: put a `.pk3` into `maps` and restart.** The container looks inside the file, finds the map, gives the file the name the game needs and offers it to the players; nobody has to rename anything. A broken file, a `.zip` or a file of the game one buys is skipped with a reason, and the server starts with the rest. The README has the steps and a table of what the log can say.
+- **The rotation is checked at start.** A map in `server.cfg` that no file holds is named in the log. Until now the server just stopped changing maps there.
+- **Whose work is in the image, and on what terms**: `licenses/`, copied into the image as `/licenses`, with id Software's agreement and the GPL. The repository's MIT license never covered the engine or the game files, and the README and the image's label now say so.
+- **CI plays a map of its own.** It makes one from id Software's demo under another name, puts it into `maps` in a file with a meaningless name, and requires the game to be on that map.
+
+### Upgrading
+
+- Pull the repository together with the image: the compose file mounts the new `maps` folder. An older compose file still works with this image and simply has no maps of its own.
+
 ## [1.7.0] - 2026-12-08
 
 ### Added

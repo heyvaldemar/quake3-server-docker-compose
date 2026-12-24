@@ -298,3 +298,7 @@ xcuserdata/
 .ci-published.env
 .ci-published.yml
 .ci-v160.yml
+
+# Your own maps stay on your machine
+maps/*
+!maps/.gitkeep

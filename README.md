@@ -3,9 +3,9 @@
 [![Deployment Verification](https://github.com/heyvaldemar/quake3-server-docker-compose/actions/workflows/deployment-verification.yml/badge.svg?branch=main)](https://github.com/heyvaldemar/quake3-server-docker-compose/actions/workflows/deployment-verification.yml)
 [![Publish Docker Image](https://github.com/heyvaldemar/quake3-server-docker-compose/actions/workflows/00-publish-docker-image.yml/badge.svg?branch=main)](https://github.com/heyvaldemar/quake3-server-docker-compose/actions/workflows/00-publish-docker-image.yml)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/14887/badge)](https://www.bestpractices.dev/projects/14887)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Licenses](https://img.shields.io/badge/licenses-MIT%20%7C%20GPL--2.0%20%7C%20id%20Software-blue.svg)](#licenses)
 
-This repository runs a dedicated Quake 3 Arena server with the QuakeJS web client in one container: players open the server's address in a browser and play, no client install. The image is built from this repository (Dockerfile, vendored QuakeJS, game assets baked in) and published to Docker Hub as [`heyvaldemar/quake3-server`](https://hub.docker.com/r/heyvaldemar/quake3-server).
+This repository runs a dedicated Quake 3 Arena server with the QuakeJS web client in one container: players open the server's address in a browser and play, no client install. The image is built from this repository (Dockerfile, vendored QuakeJS, id Software's demo and point release) and published to Docker Hub as [`heyvaldemar/quake3-server`](https://hub.docker.com/r/heyvaldemar/quake3-server).
 
 📙 The complete installation guide is on my [website](https://www.heyvaldemar.com/install-quake3-server-using-docker-compose/).
 
@@ -56,6 +56,53 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1/
 - **Container exits with `is mounted from the host, so this compose file is older than v1.6.1`.** The image was updated without the repository. Run `./update.sh` (or `git pull`), then `docker compose up -d`; if `.env` sets `QUAKE3_SERVER_IMAGE_TAG=heyvaldemar/quake3-server:latest`, remove that line so the compose file's pin applies.
 - **The page loads but the client cannot connect.** `QUAKE3_SERVER_IP_OR_HOSTNAME` must be the address players reach the server at (public IP or DNS name), not `0.0.0.0` and not the Docker-internal address; the web client is told to connect there.
 - **Players outside your network cannot join.** Open 80/tcp (web client) and 27960/tcp (game traffic over WebSocket) in the firewall.
+
+## Your own maps
+
+The image plays eight maps out of the box, all from the files id Software gave away. To add more:
+
+1. **Get the map.** It is a `.pk3` file. If you downloaded a `.zip`, unpack it: the `.pk3` is inside.
+2. **Put the `.pk3` into the `maps` folder** next to the compose file. Keep its name, whatever it is.
+3. **Restart:**
+
+   ```bash
+   docker compose -f quake3-server-docker-compose.yml -p quake3-server restart
+   ```
+
+4. **Read the map's name in the log:**
+
+   ```bash
+   docker compose -f quake3-server-docker-compose.yml -p quake3-server logs | grep maps:
+   # maps: added mymap (My Map v2.pk3)
+   # maps: not in server.cfg yet, so nobody plays them: mymap
+   ```
+
+5. **Add that name to the rotation** at the end of `server.cfg`. Let the last line of the list lead to the new one, and the new one back to the first:
+
+   ```
+   set d8 "map q3tourney2 ; set nextmap vstr d9"
+   set d9 "map mymap ; set nextmap vstr d1"
+   ```
+
+6. **Restart once more.** Players need nothing: the browser downloads the map from your server when the game gets to it. Somebody who played here before may have to reload the page once.
+
+To take a map out, delete its file and its line in `server.cfg`, and restart.
+
+| The log says | What to do |
+|---|---|
+| `it is a .zip` | Unpack it and put the `.pk3` from inside into `maps` |
+| `it is not a .pk3` | The download is broken, or it is a web page. Download it again |
+| `server.cfg plays ra3map1, and no file here has that map` | Put the map's `.pk3` into `maps`, or take the name out of `server.cfg` |
+| `without bots` | The author made no bot file (`.aas`). People can play the map, bots stay out |
+| `pak0.pk3 to pak8.pk3 are the files of the game you buy` | They may not be handed to visitors. The server starts without them |
+
+Models, skins and sounds work the same way. A `.pk3` with no map inside is loaded by every player on every map, so keep those small.
+
+**Your server hands these files to every visitor, so check that you may.** Many authors say it in the `.txt` inside the `.pk3`. Files in `maps` stay on your machine: git ignores them.
+
+### If you used the maps of 1.x
+
+Up to 1.7.0 the image also carried thirteen archives by other authors: `q3wctf1`, `q3wctf2`, `q3wctf3`, `ra3map1`, `ra3map11`, `ra3map12`, `ztn3tourney1`, two packs of models and textures, and four CPMA files that this server never loaded. Most of them came without a word on whether they may be passed on, so they are gone. If `server.cfg` names one of them, the log says so at start. Get it from its author or from a map archive and put it into `maps`.
 
 ## Supply chain trust
 
@@ -173,7 +220,7 @@ The service carries memory and CPU limits plus reservations as compose-level def
 
 ## Backups
 
-The server is stateless. `server.cfg` and `.env` next to the compose file are the whole configuration; the game assets live inside the image and are rebuilt from this repository. Keep those two files in your own git repository (without the password: `.env` is gitignored here for that reason) and a rebuild of the host is `git clone`, restore `.env`, `up -d`.
+The server is stateless. `server.cfg`, `.env` and the `maps` folder next to the compose file are everything you own here; the rest is inside the image and is rebuilt from this repository. Keep a copy of `maps`, and keep the two files in your own git repository (without the password: `.env` is gitignored here for that reason) and a rebuild of the host is `git clone`, restore `.env`, `server.cfg` and `maps`, `up -d`.
 
 ## Container hardening
 
@@ -187,6 +234,10 @@ The [Deployment Verification](https://github.com/heyvaldemar/quake3-server-docke
 `tests/secret-probe.sh` gives `RCON_PASSWORD` a value of its own and looks for it in `docker compose logs`, on every command line in the container and in the host's `ps`, after the first start, while an rcon client runs and after a restart, naming the place, never the value; it finds nothing. `tests/clean-stop.sh` times a `docker compose stop` and fails if Docker had to send SIGKILL. Up to v1.6.4 node was process 1 and did not act on SIGTERM, so every stop waited Docker's ten seconds and was killed; Docker's init is process 1 now and hands SIGTERM on. A Quake III server keeps no world, so nothing was lost, only the wait.
 
 ---
+
+## Licenses
+
+[MIT](LICENSE) covers what was written for this repository, and nothing else. The game engine is GPL-2.0-or-later, QuakeJS is MIT by its author, and the two game files are id Software's, passed on unchanged under id Software's agreement: without charge and not for commercial use. [Who made what, with every text](licenses/README.md). Not affiliated with or endorsed by id Software, Bethesda or ZeniMax.
 
 ## About the maintainer
 

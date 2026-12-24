@@ -46,7 +46,15 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 CMD ["no
 
 # Set up Apache to serve QuakeJS
 RUN rm /var/www/html/index.html && cp /quakejs/html/* /var/www/html/
+# id Software's demo and point release, as id published them, and nothing else
 COPY ./include/assets/ /var/www/html/assets
+
+# The operator's own maps, from /maps, are added at every start
+COPY ./include/add-maps.js /add-maps.js
+
+# Whose work is in this image, and on what terms
+COPY LICENSE /licenses/LICENSE
+COPY ./licenses/ /licenses/
 
 # Copy and set permission for entrypoint
 WORKDIR /

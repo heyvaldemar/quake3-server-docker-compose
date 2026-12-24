@@ -124,6 +124,13 @@ done
 cd /var/www/html
 sed -i "s/'quakejs:/window.location.hostname + ':/g" index.html
 
+# The operator's own maps: every .pk3 in /maps (the compose file mounts the
+# repository's maps folder there, read-only) is offered to the players, and a
+# map server.cfg plays that is not here is named. Before Apache and the game,
+# because both read the list it writes. It skips a bad file by itself; if it
+# fails as a whole, the server still starts, with the maps of the image.
+node /add-maps.js || echo "WARNING: maps: the files in /maps were not added (see above); starting without them." >&2
+
 # Start Apache (serves /var/www/html on :80). Backgrounded via init.d.
 /etc/init.d/apache2 start
 

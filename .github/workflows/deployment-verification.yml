@@ -46,6 +46,9 @@ jobs:
           tests/pin-compose-test.sh
           tests/readme-commands.sh
 
+      - name: Your own maps - the rules, each with the case that breaks it
+        run: node --test tests/add-maps.test.js
+
       - name: hadolint (Dockerfile linting)
         run: |
           docker run --rm -i -v "$PWD/.hadolint.yaml:/.hadolint.yaml:ro" \
@@ -242,6 +245,40 @@ jobs:
           echo "docker health: $s"
           [ "$s" = healthy ] || { echo "::error::never healthy"; docker inspect "$cid" --format '{{json .State.Health.Log}}' | tail -c 600; exit 1; }
           docker compose -f "$DOCKER_COMPOSE_FILE" -p "$COMPOSE_PROJECT_NAME" exec -T quake3-server node /healthcheck.js
+
+      - name: A map of one's own - a file in the maps folder becomes a map in play
+        # The whole way a person goes: a .pk3 with a meaningless name in maps/,
+        # the map's name in server.cfg, a restart. The map is q3dm1 from id
+        # Software's demo under another name, made here, so the repository
+        # carries nobody else's. Beside it a file that is not an archive and a
+        # rotation entry nothing holds: both must be named, and stop nothing.
+        run: |
+          python3 -I tests/make-own-map.py ci_own_map "maps/Some Map v1.pk3"
+          echo "not an archive" > maps/broken.pk3
+          sed -E 's/^vstr d1$/set d9 "map ci_missing_map"\nmap ci_own_map/' server.cfg > .ci-own-maps.cfg
+          grep -qx 'map ci_own_map' .ci-own-maps.cfg || { echo "::error::server.cfg changed shape; this step tests nothing"; exit 1; }
+          printf '%s\n' 'services:' '  quake3-server:' '    volumes: !override' \
+            '      - ./.ci-own-maps.cfg:/quakejs/base/baseq3/server.cfg.template:ro' \
+            '      - ./maps:/maps:ro' > .ci-own-maps.yml
+          C="docker compose -f $DOCKER_COMPOSE_FILE -f .ci-own-maps.yml -p $COMPOSE_PROJECT_NAME"
+          $C up -d --force-recreate
+          probe='const W=require("/quakejs/node_modules/ws");const w=new W("ws://127.0.0.1:27960");setTimeout(()=>process.exit(1),4000);
+            w.on("open",()=>w.send(Buffer.concat([Buffer.from([255,255,255,255]),Buffer.from("getstatus\n")])));
+            w.on("message",(d)=>{const s=Buffer.from(d).toString("latin1",4).split("\\");console.log(s[s.indexOf("mapname")+1]);process.exit(0)});w.on("error",()=>process.exit(1))'
+          on=""
+          for _ in $(seq 1 30); do
+            on="$($C exec -T quake3-server node -e "$probe" || true)"
+            [ "$on" = ci_own_map ] && break
+            sleep 5
+          done
+          $C logs quake3-server | grep 'maps:' || true
+          echo "the game is on: ${on:-no answer}"
+          [ "$on" = ci_own_map ] || { echo "::error::the server is not playing the map from the maps folder"; exit 1; }
+          for want in 'maps: added ci_own_map (Some Map v1.pk3)' 'broken.pk3: skipped, it is not a .pk3' 'server.cfg plays ci_missing_map, and no file here has that map'; do
+            $C logs quake3-server | grep -qF "$want" || { echo "::error::the log does not say: $want"; exit 1; }
+          done
+          rm -f "maps/Some Map v1.pk3" maps/broken.pk3 .ci-own-maps.cfg .ci-own-maps.yml
+          docker compose -f "$DOCKER_COMPOSE_FILE" -p "$COMPOSE_PROJECT_NAME" up -d --force-recreate --wait
 
       - name: rcon answers RCON_PASSWORD from .env, and refuses a wrong one
         # The control for the refusal below: through the players' WebSocket,
