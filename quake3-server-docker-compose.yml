@@ -8,7 +8,7 @@
 # CI (the Trivy scan, check-pin-freshness, the deploy job) reads the pin
 # from this line: this block is the single source of truth.
 x-images:
-  quake3-server: &quake3-server-image ${QUAKE3_SERVER_IMAGE_TAG:-heyvaldemar/quake3-server:${QUAKE3_SERVER_IMAGE_VERSION:-fb7a9712992b2334ca9a2128ee39a737f793b1ac@sha256:b1747ddac43e30080f83bfc27ddcfa4979df1e640d76b24400b3ab048704851f}}
+  quake3-server: &quake3-server-image ${QUAKE3_SERVER_IMAGE_TAG:-heyvaldemar/quake3-server:${QUAKE3_SERVER_IMAGE_VERSION:-643cc5bb438c0d4c7b3a0f147c61c49fb89bd1d3@sha256:633879609d806d5d791687988176415cc246859b1b651f1c8ee21b28a25e77e5}}
 
 services:
   quake3-server:
