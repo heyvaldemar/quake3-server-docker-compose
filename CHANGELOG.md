@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-24
+
 ### Removed
 
 - **BREAKING: thirteen maps and mods by other authors are no longer in the image.** If your `server.cfg` plays `q3wctf1`, `q3wctf2`, `q3wctf3`, `ra3map1`, `ra3map11`, `ra3map12` or `ztn3tourney1`, put the map's `.pk3` into the new `maps` folder before you update; the log names every map of the rotation that is missing. The rotation this repository ships is not affected: all eight of its maps come from id Software's own files. Also gone: `pak100` and `pak101`, models and textures that every player had to download (19 MB), and four CPMA files that the server never loaded. For nine of the thirteen nothing said that they may be passed on. The image is about 122 MB smaller.
