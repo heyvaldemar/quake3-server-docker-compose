@@ -118,6 +118,11 @@ jobs:
       - name: The README gives the commands the release check runs
         run: tests/readme-commands.sh
 
+      # Docker Hub drops what comes after 25,000 bytes, and a link it cannot
+      # place is a 404 there.
+      - name: Docker Hub can show the whole README, with links that work
+        run: python3 -I tests/docker-hub-page.py
+
   plan:
     name: Plan
     runs-on: ubuntu-24.04
@@ -250,6 +255,7 @@ jobs:
             org.opencontainers.image.title=quake3-server
             org.opencontainers.image.description=A Quake 3 server with the QuakeJS web client in one container
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ github.sha }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.created=${{ needs.plan.outputs.created }}
             org.opencontainers.image.licenses=MIT AND GPL-2.0-or-later AND LicenseRef-id-Software-Quake-III-Arena
@@ -806,6 +812,7 @@ jobs:
           repository: ${{ env.HUB_IMAGE }}
           short-description: "Quake 3 server with the QuakeJS browser client. Rebuilt weekly. Signed, SBOM, VEX, SLSA L3."
           readme-filepath: ./README.md
+          enable-url-completion: true
 
   # One check for branch rules and Dependabot to wait for: the jobs are named
   # after what they do, and a mode skips some of them. A run that builds must
