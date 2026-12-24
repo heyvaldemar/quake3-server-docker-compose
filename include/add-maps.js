@@ -140,8 +140,14 @@ function main() {
   fs.writeFileSync(next, JSON.stringify(manifest), { mode: 0o644 });
   fs.renameSync(next, manifestFile);
 
-  if (!fs.existsSync(CFG)) return;
-  const rotation = mapsInConfig(fs.readFileSync(CFG, 'utf8'));
+  let cfg;
+  try {
+    cfg = fs.readFileSync(CFG, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return;
+    throw e;
+  }
+  const rotation = mapsInConfig(cfg);
   const here = new Set([...SHIPPED, ...maps]);
   for (const m of rotation) {
     if (here.has(m)) continue;
