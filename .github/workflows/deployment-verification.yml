@@ -308,8 +308,11 @@ jobs:
         # it is perfectly well. A check that read the log would call it dead.
         # Fraglimit 1 with the shipped bots, wait for "Exit: Fraglimit hit",
         # require 90 seconds with no new log line, then the health check.
+        # The bots are told to be quiet: one that comments on the match after
+        # it ends (run 51627092913) writes a log line, and the step tests nothing.
         run: |
-          sed -E -e 's/^seta fraglimit .*/seta fraglimit 1/' -e 's/^seta timelimit .*/seta timelimit 0/' server.cfg > .ci-intermission.cfg
+          sed -E -e 's/^seta fraglimit .*/seta fraglimit 1/' -e 's/^seta timelimit .*/seta timelimit 0/' -e 's/^seta bot_nochat .*/seta bot_nochat 1/' server.cfg > .ci-intermission.cfg
+          grep -qx 'seta bot_nochat 1' .ci-intermission.cfg || { echo "::error::server.cfg changed shape; the bots would talk"; exit 1; }
           printf '%s\n' 'services:' '  quake3-server:' '    volumes: !override' \
             '      - ./.ci-intermission.cfg:/quakejs/base/baseq3/server.cfg.template:ro' > .ci-intermission.yml
           C="docker compose -f $DOCKER_COMPOSE_FILE -f .ci-intermission.yml -p $COMPOSE_PROJECT_NAME"
