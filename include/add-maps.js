@@ -37,6 +37,17 @@ const SHIPPED = ['q3dm1', 'q3dm7', 'q3dm17', 'q3tourney2', 'q3dm9', 'q3tourney6_
 const say = (m) => console.log(`maps: ${m}`);
 const warn = (m) => console.error(`WARNING: maps: ${m}`);
 
+// The text of a file, or null when there is none. It opens the file instead of
+// asking first whether it is there: between the two it could change.
+function readIfThere(file) {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+}
+
 // The names in a zip's central directory. Nothing is unpacked.
 function namesInZip(buf) {
   let end = -1;
@@ -74,10 +85,15 @@ function main() {
   const addedFile = path.join(ASSETS, 'manifest.added.json');
 
   // Back to what the image shipped.
-  if (!fs.existsSync(imageManifest)) fs.copyFileSync(manifestFile, imageManifest);
+  try {
+    fs.copyFileSync(manifestFile, imageManifest, fs.constants.COPYFILE_EXCL);
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+  }
   const manifest = JSON.parse(fs.readFileSync(imageManifest, 'utf8'));
-  if (fs.existsSync(addedFile)) {
-    for (const f of JSON.parse(fs.readFileSync(addedFile, 'utf8'))) fs.rmSync(path.join(ASSETS, GAME, f), { force: true });
+  const earlier = readIfThere(addedFile);
+  if (earlier !== null) {
+    for (const f of JSON.parse(earlier)) fs.rmSync(path.join(ASSETS, GAME, f), { force: true });
   }
 
   let files = [];
@@ -140,13 +156,8 @@ function main() {
   fs.writeFileSync(next, JSON.stringify(manifest), { mode: 0o644 });
   fs.renameSync(next, manifestFile);
 
-  let cfg;
-  try {
-    cfg = fs.readFileSync(CFG, 'utf8');
-  } catch (e) {
-    if (e.code === 'ENOENT') return;
-    throw e;
-  }
+  const cfg = readIfThere(CFG);
+  if (cfg === null) return;
   const rotation = mapsInConfig(cfg);
   const here = new Set([...SHIPPED, ...maps]);
   for (const m of rotation) {
